@@ -50,11 +50,35 @@ if ( ! function_exists( 'element_pack_render_template' ) ) {
 	 * @return string
 	 */
 	function element_pack_render_template( $id, $with_css = true ) {
+		$id = absint( $id );
+
+		/*
+		 * On a multilingual site the stored ID points at the template picked in the
+		 * language the page was built in, so resolve it to the current language first.
+		 * `wpml_object_id` is the filter WPML itself uses for this, and the `true`
+		 * argument keeps the original template when it has no translation. The
+		 * `has_filter()` guard keeps the extra lookup off sites without a multilingual
+		 * plugin, and the resolved ID is what the access check below runs on, so a
+		 * translation that is draft, private or password protected is still refused.
+		 */
+		if ( $id && has_filter( 'wpml_object_id' ) ) {
+			$post_type = get_post_type( $id );
+
+			if ( $post_type ) {
+				$translated_id = apply_filters( 'wpml_object_id', $id, $post_type, true );
+				$translated_id = is_numeric( $translated_id ) ? (int) $translated_id : 0;
+
+				if ( $translated_id > 0 ) {
+					$id = $translated_id;
+				}
+			}
+		}
+
 		if ( ! element_pack_can_render_template( $id ) ) {
 			return '';
 		}
 
-		return \Elementor\Plugin::instance()->frontend->get_builder_content_for_display( absint( $id ), $with_css );
+		return \Elementor\Plugin::instance()->frontend->get_builder_content_for_display( $id, $with_css );
 	}
 }
 
@@ -105,6 +129,54 @@ if ( ! function_exists( 'element_pack_escape_shortcode_brackets' ) ) {
 	 */
 	function element_pack_escape_shortcode_brackets( $text ) {
 		return str_replace( [ '[', ']' ], [ '&#91;', '&#93;' ], (string) $text );
+	}
+}
+
+if ( ! function_exists( 'element_pack_escape_shortcode_brackets_in_html' ) ) {
+	/**
+	 * Turn the square brackets in rendered HTML into entities, except inside
+	 * <script> and <style>.
+	 *
+	 * For widgets that print another plugin's output: comments, reviews, forum
+	 * posts, member and donor names, and form values echoed back from the request.
+	 * Visitors and customers write that text. The other plugin's own pages print
+	 * it without running shortcodes, but Elementor output is part of the_content,
+	 * where core's do_shortcode() pass would run any [shortcode] in it. The
+	 * entities parse back to the same characters in text and attribute values, so
+	 * the page and its DOM do not change. Script and style bodies are raw text,
+	 * where an entity would not be decoded, so they are left as they are.
+	 *
+	 * @param string $html Rendered widget HTML.
+	 * @return string
+	 */
+	function element_pack_escape_shortcode_brackets_in_html( $html ) {
+		$html = (string) $html;
+
+		if ( false === strpos( $html, '[' ) && false === strpos( $html, ']' ) ) {
+			return $html;
+		}
+
+		$out    = '';
+		$offset = 0;
+		$length = strlen( $html );
+
+		// Escape the text between <script> and <style> elements, keep their bodies.
+		// A plain scan, not one regex over the bodies, so a long inline script
+		// cannot hit the PCRE backtrack limit.
+		while ( $offset < $length && preg_match( '#<(script|style)\b#i', $html, $open, PREG_OFFSET_CAPTURE, $offset ) ) {
+			$start = $open[0][1];
+			$end   = $length; // An unclosed element runs to the end, as in a browser.
+
+			if ( preg_match( '#</' . $open[1][0] . '[\s/>]#i', $html, $close, PREG_OFFSET_CAPTURE, $start ) ) {
+				$gt  = strpos( $html, '>', $close[0][1] );
+				$end = false === $gt ? $length : $gt + 1;
+			}
+
+			$out   .= element_pack_escape_shortcode_brackets( substr( $html, $offset, $start - $offset ) ) . substr( $html, $start, $end - $start );
+			$offset = $end;
+		}
+
+		return $out . element_pack_escape_shortcode_brackets( (string) substr( $html, $offset ) );
 	}
 }
 
